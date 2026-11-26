@@ -286,6 +286,32 @@ requests.get("http://redis:6379")  # Connection refused
 
 ## 🚂 Railway Issues
 
+### Issue: `railway` fails with `exec: node: not found` in WSL
+
+This usually means WSL is running the Railway CLI installed under Windows (for
+example, from `/mnt/c/Users/.../npm`) but has no Node.js installation of its own.
+Installing or upgrading npm alone does not install Node.js.
+
+**Solutions:**
+
+1. Install Node.js LTS inside WSL. If using nvm, follow its
+   [official installation instructions](https://github.com/nvm-sh/nvm#installing-and-updating),
+   then run:
+   ```bash
+   nvm install --lts
+   ```
+2. Verify `node --version` and `npm --version` work in the WSL terminal.
+3. Install Railway CLI in WSL and retry:
+   ```bash
+   npm i -g @railway/cli
+   railway --version
+   ```
+4. If `command -v npm` or `command -v railway` still points under `/mnt/c/`,
+   open a fresh WSL terminal after installing nvm and check that its
+   initialization is enabled in `~/.bashrc`.
+
+---
+
 ### Issue: "railway: command not found"
 
 **Solutions:**

@@ -44,6 +44,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 START_TIME = time.time()
+MAX_OUTPUT_TOKENS = int(os.getenv("MAX_OUTPUT_TOKENS", "500"))
 
 
 @asynccontextmanager
@@ -141,8 +142,12 @@ async def ask_agent(
     limiter = rate_limiter_admin if role == "admin" else rate_limiter_user
     rate_info = limiter.check(username)
 
-    # ✅ Cost check trước khi gọi LLM
-    cost_guard.check_budget(username)
+    # Reserve enough budget for the configured maximum completion size.
+    estimated_input_tokens = len(body.question.split()) * 2
+    estimated_cost = cost_guard.estimate_cost_usd(
+        estimated_input_tokens, MAX_OUTPUT_TOKENS
+    )
+    cost_guard.check_budget(username, estimated_cost)
 
     # Gọi LLM (mock)
     response_text = ask(body.question)
@@ -150,14 +155,15 @@ async def ask_agent(
     # ✅ Ghi nhận usage (mock token count)
     input_tokens = len(body.question.split()) * 2
     output_tokens = len(response_text.split()) * 2
-    usage = cost_guard.record_usage(username, input_tokens, output_tokens)
+    cost_guard.record_usage(username, input_tokens, output_tokens)
+    usage_summary = cost_guard.get_usage(username)
 
     return {
         "question": body.question,
         "answer": response_text,
         "usage": {
             "requests_remaining": rate_info["remaining"],
-            "budget_remaining_usd": usage.total_cost_usd,
+            "budget_remaining_usd": usage_summary["budget_remaining_usd"],
         },
     }
 

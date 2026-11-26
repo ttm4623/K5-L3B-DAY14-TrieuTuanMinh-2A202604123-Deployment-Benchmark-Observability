@@ -87,11 +87,17 @@ pip install -r requirements.txt
 python app.py
 ```
 
-Test:
+Để terminal này chạy. Mở terminal thứ hai để test. Trong PowerShell, dùng `curl.exe`
+vì `curl` là alias của `Invoke-WebRequest`:
+
+```powershell
+curl.exe -i -X POST "http://localhost:8000/ask?question=Hello"
+```
+
+Trong Bash/WSL:
+
 ```bash
-curl http://localhost:8000/ask -X POST \
-  -H "Content-Type: application/json" \
-  -d '{"question": "Hello"}'
+curl -i -X POST "http://localhost:8000/ask?question=Hello"
 ```
 
 **Quan sát:** Nó chạy! Nhưng có production-ready không?
@@ -243,8 +249,18 @@ cd ../../03-cloud-deployment/railway
 
 1. Install Railway CLI:
 ```bash
+# In WSL, install Node.js inside WSL (for example, with nvm) before continuing.
+# Windows-installed npm/Railway CLI cannot use a Node.js installation in WSL.
+node --version
+npm --version
 npm i -g @railway/cli
 ```
+
+If `node` is not found, install nvm in WSL using its
+[official instructions](https://github.com/nvm-sh/nvm#installing-and-updating),
+then run `nvm install --lts` and retry. Confirm `command -v npm` points to a
+WSL path (not `/mnt/c/...`) before installing the CLI. After installation,
+`command -v railway` should also point to a WSL path.
 
 2. Login:
 ```bash
@@ -256,33 +272,45 @@ railway login
 railway init
 ```
 
-4. Set environment variables:
+4. Add a service to the project:
+```bash
+railway add
+```
+
+Choose **Empty Service**. If the CLI does not offer that option, create an
+Empty Service for this project in the Railway Dashboard, then select it with
+`railway service`.
+
+5. Set environment variables:
 ```bash
 railway variables set PORT=8000
 railway variables set AGENT_API_KEY=my-secret-key
 ```
 
-5. Deploy:
+6. Deploy:
 ```bash
 railway up
 ```
 
-6. Get public URL:
+7. Get public URL:
 ```bash
 railway domain
 ```
 
-**Nhiệm vụ:** Test public URL với curl hoặc Postman.
+Use the URL printed by `railway domain` (including `https://`). Paste it when
+prompted; do not enter a sample or placeholder URL.
 
 Test:
 ```bash
+read -r -p "Paste the URL printed by railway domain: " RAILWAY_URL
+
 # Health check
-curl http://student-agent-domain/health
+curl "$RAILWAY_URL/health"
 
 # Agent endpoint
-curl http://studen-agent-domain/ask -X POST \
+curl -X POST "$RAILWAY_URL/ask" \
   -H "Content-Type: application/json" \
-  -d '{"question": ""}'
+  -d '{"question": "Hello"}'
 ```
 
 ###  Exercise 3.2: Deploy Render (15 phút)

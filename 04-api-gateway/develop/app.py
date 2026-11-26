@@ -32,7 +32,9 @@ app = FastAPI(title="Agent with API Key Auth")
 # ──────────────────────────────────────
 # API Key setup
 # ──────────────────────────────────────
-API_KEY = os.getenv("AGENT_API_KEY", "demo-key-change-in-production")
+API_KEY = os.getenv("AGENT_API_KEY", "")
+if not API_KEY:
+    raise RuntimeError("AGENT_API_KEY must be set before starting the API")
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
 
@@ -88,6 +90,5 @@ def health():
 
 if __name__ == "__main__":
     port = int(os.getenv("PORT", 8000))
-    print(f"API Key: {API_KEY}")
-    print(f"Test: curl -H 'X-API-Key: {API_KEY}' http://localhost:{port}/ask?question=hello")
+    print(f"API key authentication enabled on port {port}")
     uvicorn.run("app:app", host="0.0.0.0", port=port, reload=True)

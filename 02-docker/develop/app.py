@@ -4,7 +4,7 @@ Agent đơn giản để demo Dockerfile cơ bản.
 import os
 import time
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, HTTPException
 import uvicorn
 from utils.mock_llm import ask
 
@@ -18,7 +18,11 @@ def root():
 
 
 @app.post("/ask")
-async def ask_agent(question: str):
+async def ask_agent(request: Request):
+    body = await request.json()
+    question = body.get("question", "")
+    if not question:
+        raise HTTPException(status_code=422, detail="question field is required")
     return {"answer": ask(question)}
 
 
