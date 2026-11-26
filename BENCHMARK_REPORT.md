@@ -1,6 +1,6 @@
 # Benchmark & Observability Report — Day 14
 
-> Mọi con số lấy từ file JSON trong `reports/` (copy từ `06-lab-complete/benchmark-observability/develop/reports/`) và CSV trong `benchmark-results/`.
+> Mọi con số lấy từ JSON trong `06-lab-complete/benchmark-observability/develop/reports/` và CSV trong `06-lab-complete/benchmark-observability/production/benchmark-results/`. Theo cấu trúc nộp bài, cần copy các file này vào `reports/` và `benchmark-results/` ở gốc repo.
 
 **Họ tên:** Triệu Tuấn Minh — 2A202604123
 **Ngày chạy:** 26/11/2026
@@ -12,8 +12,8 @@
 
 | SLI | SLO | Lý do chọn ngưỡng này |
 |---|---|---|
-| p95 latency `/ask` | < 500 ms | Một lần gọi mock LLM mất khoảng 120–180 ms (p50 ≈ 194 ms khi không có tải). 500 ms cho phép xếp hàng và retrieval mà người dùng chat vẫn thấy nhanh. Đặt theo p95 để bắt được tail latency mà average che mất (xem 2.2) |
-| Error rate `/ask` | < 2 % | Mock LLM cố ý lỗi khoảng 1% request (`MOCK_ERROR_RATE=0.01`). Ngưỡng 2% chừa gấp đôi mức nền, vượt mức này nghĩa là có sự cố thật chứ không phải nhiễu |
+| p95 latency `/ask` | < 500 ms | Ở benchmark concurrency=1, p50 khoảng 194 ms. 500 ms cho phép xếp hàng và retrieval mà người dùng chat vẫn thấy nhanh. Đặt theo p95 để bắt được tail latency mà average che mất (xem 2.2) |
+| Error rate `/ask` | < 2 % | Mock LLM cố ý lỗi khoảng 1% request (`MOCK_ERROR_RATE=0.01`). Ngưỡng 2% chừa gấp đôi mức nền; vượt mức này cần điều tra lỗi thật hay quá tải |
 | Accuracy trên golden dataset | ≥ 80 % | Trùng với quality gate mặc định của `run_eval.py`. Ngoài ra không được có regression so với bản trước (một câu đang đúng mà thành sai thì chặn release, dù accuracy vẫn ≥ 80%) |
 
 ---
@@ -45,11 +45,11 @@
 
 (p90 tương ứng: 633.4 / 520.5 / 1684.1 ms.)
 
-**Nhận xét:** Average gần như không đổi (310–383 ms) dù tỉ lệ request chậm tăng từ 0 lên 10%, nên nhìn average sẽ tưởng hệ thống vẫn ổn. Chỉ số nhạy nhất là **tail percentile**:
+**Nhận xét:** Average nằm trong khoảng 310–383 ms dù tỉ lệ request chậm tăng từ 0 lên 10%, nên chỉ nhìn average có thể tưởng hệ thống vẫn ổn. Chỉ số nhạy nhất là **tail percentile**:
 - Với 3% request chậm (thêm khoảng 1500 ms), p99 nhảy từ 938 ms lên 1724 ms, vì hơn 1% request rơi vào nhóm chậm.
 - Với 10%, cả p95 lẫn p90 cũng vọt lên khoảng 1700 ms, vì hơn 5% (rồi hơn 10%) request là request chậm.
 
-Ở concurrency 20, p95 của lần chạy `MOCK_SLOW_RATE=0` cao hơn lần 0.03 do thời gian xếp hàng khác nhau giữa các lần chạy (agent đã gần bão hoà như mục 2.1). Đây là nhiễu, và chính vì vậy phải so nhiều percentile chứ không nhìn một con số.
+Ở concurrency 20, p95 của lần chạy `MOCK_SLOW_RATE=0` (743.4 ms) cao hơn lần 0.03 (644.8 ms), dù không có slow injection. Đây là biến thiên giữa các lần chạy trên một agent đơn; không nên kết luận chỉ từ một percentile/một lượt đo.
 
 SLO không nên đặt theo average vì average bị các request nhanh "pha loãng": 3–10% người dùng phải chờ gần 2 giây mà average chỉ tăng vài chục ms. SLO theo p95/p99 cam kết trải nghiệm cho gần như mọi người dùng và lộ ngay khi tail xấu đi.
 
@@ -120,41 +120,34 @@ jobs:
 
 ## 4. Observability stack (production)
 
-> Phần này làm ở CP8 (Part 7 Bước 2), chưa điền.
+**Tình trạng:** đã có ảnh dashboard, Jaeger và Prometheus, nhưng bằng chứng trace chi tiết và alert firing còn thiếu; xem ghi chú từng ảnh dưới đây.
 
 ### 4.1 Screenshot
 
-- [ ] Dashboard Grafana khi đang có tải (thấy rõ Golden Signals)
-- [ ] Một trace chậm trong Jaeger (thấy span nào chiếm thời gian)
-- [ ] Một trace lỗi trong Jaeger (có event `exception`)
-- [ ] Trang Alerts của Prometheus với ít nhất 1 alert đang **firing**
+- [x] [Grafana dashboard](screenshots/grafana-dashboard.png): ảnh hiển thị Golden Signals cho `POST /ask` (traffic 18.7 req/s, error rate 1.17%, p95 294.16 ms, in-flight 4, 3 instances).
+- [ ] [Jaeger slow-trace screenshot](screenshots/jaeger-slow-trace.png): có danh sách 20 trace của `observable-agent`, nhưng chưa mở trace cụ thể để xác nhận trace ID và span chiếm thời gian; cần chụp lại màn hình chi tiết.
+- [ ] [Jaeger error-trace screenshot](screenshots/jaeger-error-trace.png): ảnh hiện có Service (0) và ba trace của service Jaeger (`jaeger/`), không thấy trace lỗi của `observable-agent` hoặc event `exception`; cần tìm và chụp lại trace lỗi ứng dụng.
+- [ ] [Prometheus alert screenshot](screenshots/prometheus-alert-firing.png): các rule `LLMCostBurnRateHigh`, `AgentHighErrorRate`, `AgentHighLatencyP95` và `AgentInstanceDown` đều đang **INACTIVE** trong ảnh; chưa chứng minh được yêu cầu alert firing.
 
 ### 4.2 Thí nghiệm "phá hệ thống"
 
 | # | Thay đổi | Alert nào firing | Thời gian từ lúc đổi → firing | Panel nào phản ánh rõ nhất |
 |---|---|---|---|---|
-| A | `MOCK_ERROR_RATE=0.2` | | | |
-| B | `MOCK_SLOW_RATE=0.3` | | | |
-| C | `LLM_MODEL=mock-llm-large` | | | |
-| D | `docker pause` 1 instance | | | |
-| E | `AGENT_VERSION=v1` | | | |
+| A | `MOCK_ERROR_RATE=0.2` | Chưa có kết quả được xác nhận | Chưa đo | Error rate / requests theo status |
+| B | `MOCK_SLOW_RATE=0.3` | Chưa có kết quả được xác nhận | Chưa đo | Latency p95/p99 |
+| C | `LLM_MODEL=mock-llm-large` | Chưa có kết quả được xác nhận | Chưa đo | LLM cost / tokens theo model |
+| D | `docker pause` 1 instance | Chưa có kết quả được xác nhận | Chưa đo | Instance up / error rate |
+| E | `AGENT_VERSION=v1` | Không có alert firing theo đề bài | Không áp dụng | Version/accuracy cần kiểm tra ngoài alert runtime |
 
-**Thí nghiệm E không làm alert nào firing. Bạn sẽ phát hiện loại sự cố này trong production bằng cách nào?**
+Ảnh Prometheus hiện có chỉ xác nhận các rule đang inactive, không cho biết A–D đã chạy hay thời gian firing. Không suy diễn kết quả của các thí nghiệm này từ trạng thái hiện tại.
 
-...
+Thí nghiệm E là regression chất lượng chứ không nhất thiết làm latency/error metric xấu đi. Phát hiện bằng quality evaluation trên golden dataset trong CI trước khi deploy, so accuracy với ngưỡng và baseline; cho job trả exit code khác 0 khi fail và đặt branch protection yêu cầu CI xanh trước khi merge.
 
 ### 4.3 Debug bằng trace
 
-Chọn 1 trace chậm nhất bạn tìm được:
+**Chưa đủ bằng chứng để điền trace ID/span:** ảnh hiện có chỉ là danh sách kết quả, không mở chi tiết trace; cần mở trace chậm nhất của `observable-agent`, ghi lại trace ID và duration từng span, rồi đối chiếu log JSON cùng `trace_id`.
 
-- `trace_id`: ...
-- Tổng thời gian: ... ms
-- Span chiếm nhiều thời gian nhất: ... (... ms, ...%)
-- Dòng log tương ứng (grep theo `trace_id`):
-
-```json
-
-```
+Không điền giá trị ước lượng vì screenshot không hiển thị các trường đó.
 
 ---
 
@@ -179,10 +172,8 @@ RPS chỉ tăng khoảng 1,5 lần (40 → 59) chứ không gấp 3, vì **máy 
 
 ## 6. Kết luận
 
-- 3 điều bạn học được về benchmark & observability:
-  1. ...
-  2. ...
-  3. ...
-- Nếu đưa agent này lên production thật, bạn sẽ thêm metric / alert nào nữa?
-
-...
+- 3 điều mình học được về benchmark & observability:
+  1. Average không thể hiện trải nghiệm nhóm request chậm; p95/p99 cho thấy tải đuôi và giúp đặt SLO có ý nghĩa.
+  2. Tăng concurrency không đảm bảo throughput tăng tương ứng: trong benchmark develop, RPS gần như chững lại ở 50–100 concurrency trong khi p95 tăng lên nhiều giây.
+  3. Golden-dataset eval bắt regression chất lượng mà metrics latency/error không phát hiện; CI nên chặn release nếu accuracy giảm hoặc có regression.
+- Nếu đưa agent này lên production thật, mình sẽ theo dõi p95/p99 và error-budget burn theo route, Redis availability/latency, queue/in-flight requests, token và chi phí theo model/user; đặt alert theo SLO và budget. Giữ label cardinality thấp, không đưa user ID, request ID hay nội dung prompt vào metric labels.

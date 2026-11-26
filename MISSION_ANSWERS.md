@@ -463,13 +463,23 @@ Một số điểm chính trong cách làm:
 - **`/health` và `/ready`:** `/health` không chạm Redis nên luôn 200; `/ready` ping Redis với timeout 1 giây, lỗi thì trả 503.
 - **Graceful shutdown:** uvicorn là PID 1 nhờ `exec` trong `CMD`, nên nhận được SIGTERM trực tiếp; `lifespan` đóng kết nối Redis khi tắt. `docker stop` thoát với exit code 0 trong 1,4 giây.
 
+## Part 7: Benchmark & Observability
+
+Chi tiết số liệu và giải thích xem [BENCHMARK_REPORT.md](BENCHMARK_REPORT.md). Đối chiếu với các JSON/CSV trong `06-lab-complete/benchmark-observability/`:
+
+- **Develop load test:** v2 giữ SLO p95 ≤ 500 ms ở concurrency 1 và 10; p95 lần lượt là 230.4 ms và 320.6 ms. Ở concurrency 50 và 100, p95 tăng lên 4802.8 ms và 5981.2 ms, vượt SLO; throughput chỉ khoảng 36.65–38.34 req/s.
+- **Slow-rate test:** các lượt `MOCK_SLOW_RATE=0`, `0.03`, `0.1` đều có p95 trên 500 ms ở concurrency 20. Khi slow rate là 0.1, p95 là 1702.8 ms, so với p95 743.4 ms ở lượt slow rate 0.
+- **Quality eval:** v1 đạt 1/23 (4.35%); v2 đạt 21/23 (91.3%); sau khi bổ sung entry cho JWT và Kubernetes HPA vào knowledge base, v2 đạt 23/23 (100%), quality gate PASS, không có regression.
+- **Locust scale:** theo CSV, tăng từ 1 lên 3 agent giảm p95 `/ask` từ 3900 ms xuống 410 ms; failures lần lượt 55/4769 (47×503, 8×504) và 67/6888 (67×503).
+- **Observability evidence:** ảnh Grafana có Golden Signals và ba instance đang up. Các ảnh Jaeger hiện có chưa chứng minh một trace chậm/lỗi của agent với trace ID/span; ảnh Prometheus cho thấy mọi alert đều INACTIVE. Do đó chưa xác nhận hoàn tất phần chụp trace và tạo alert firing của CP8.
+
 ## AI log
 
 Theo [RULES.md](RULES.md) mục 1, mình ghi lại các lần dùng AI:
 
 | # | Phần | Hỏi gì / nhờ gì | Nhận được gì | Mình tự sửa và kiểm tra thế nào |
 |---|---|---|---|---|
-| 1 | _(TODO: bạn tự điền các lần đã dùng AI khi viết code Part 6 và câu trả lời Part 1–5)_ | | | |
+| 1 | CP4–CP6, tài liệu và troubleshooting | Dùng Copilot để giải thích lỗi Railway trong WSL (Node/CLI, project chưa có service, hostname mẫu), cập nhật kết quả Exercise 5 và ghi nhận bằng chứng deploy | Nhận hướng xử lý và chỉnh sửa tài liệu hướng dẫn/kết quả; các lần này không yêu cầu AI sửa code ứng dụng Part 6 | Đối chiếu với log WSL, mã HTTP, JSON benchmark và CSV đã lưu; rà lại thay đổi tài liệu. Các kết quả runtime trong bài lấy từ log người học cung cấp |
 | 2 | CP1–CP6 | Nhờ Claude Code rà soát bài trước khi nộp | Chỉ ra các mục còn thiếu output thực tế, thiếu Exercise 3.2/3.3 và AI log, và app đang deploy trên Railway là app mẫu bị lỗi | Claude Code chạy lại các lệnh trên máy mình (WSL) để lấy output thật cho Part 1, 2, 4, 5 và chạy script chấm (PASS 12/12). Mình đọc lại từng output trước khi đưa vào bài. Mọi số liệu đều lấy từ lệnh đã chạy, không có số tự đặt ra |
 | 3 | CP7 (Part 7 Bước 1) | Nhờ Claude Code chạy load test, eval và tìm cách sửa 2 câu v2 sai | Claude Code chạy `load_test.py` và `run_eval.py` trên máy mình (WSL), đề xuất 2 entry mới cho `KNOWLEDGE_BASE`, rồi điền phần 1–3 của `BENCHMARK_REPORT.md` bằng số đọc từ file JSON | Kiểm tra trigger mới chỉ khớp đúng 2 câu cần sửa; eval cuối 23/23, 0 regression, `exit=0`. Đối chiếu từng số trong báo cáo với `reports/*.json` |
 

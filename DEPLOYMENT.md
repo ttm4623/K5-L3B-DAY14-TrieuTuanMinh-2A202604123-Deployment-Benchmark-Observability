@@ -74,6 +74,10 @@ ts="2026-11-26T14:27:19.316915+00:00" event="http_request" method="POST" path="/
 
 ## Screenshots
 
-- [Deployment dashboard](screenshots/dashboard.png)
-- [Service running](screenshots/running.png)
-- [Test results](screenshots/test.png)
+- [Railway dashboard with service and Redis online](screenshots/dashboard.png)
+- [Successful Railway deployment](screenshots/running.png)
+
+The current [test.png](screenshots/test.png) is not a screenshot of the four HTTP
+checks; it shows an unrelated VS Code/PowerShell screen. The HTTP status codes
+and response bodies above are recorded from the terminal checks, but replace
+`test.png` with a screenshot showing those four checks before submission.
