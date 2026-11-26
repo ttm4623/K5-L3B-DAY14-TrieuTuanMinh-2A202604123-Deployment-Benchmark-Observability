@@ -28,7 +28,27 @@ Trong PowerShell, dùng `curl.exe` (không dùng `curl`, vì đó là alias củ
 curl.exe -i -X POST "http://localhost:8000/ask?question=Hello"
 ```
 
-Khi chạy thành công, mong đợi HTTP 200 với JSON có trường `answer`; nội dung câu trả lời mock có thể thay đổi. **Chưa chạy được ứng dụng trong môi trường thực thi của phiên này, nên chưa có output thực tế để dán.** Hãy chạy lệnh trên trong máy của bạn và bổ sung status/body thực nhận ở đây.
+**Kết quả chạy thực tế (Ubuntu/WSL, 26/11/2026):**
+
+```text
+HTTP/1.1 200 OK
+server: uvicorn
+content-type: application/json
+
+{"answer":"Agent đang hoạt động tốt! (mock response) Hỏi thêm câu hỏi đi nhé."}
+```
+
+Log của server cho thấy luôn anti-pattern số 3 (secret bị in ra log) và số 7, 9 (bind localhost, bật reload):
+
+```text
+INFO:     Will watch for changes in these directories: [...]
+INFO:     Uvicorn running on http://localhost:8000 (Press CTRL+C to quit)
+[DEBUG] Got question: Hello
+[DEBUG] Using key: sk-hardcoded-fake-key-never-do-this
+INFO:     127.0.0.1:60858 - "POST /ask?question=Hello HTTP/1.1" 200 OK
+```
+
+App "chạy được" nhưng chưa sẵn sàng cho production: key lộ trong log, chỉ nghe trên `localhost`, và chạy ở chế độ reload.
 
 ### Exercise 1.3: So sánh với advanced version
 
@@ -133,35 +153,73 @@ docker compose -f 02-docker/production/docker-compose.yml down
 **Kết quả chạy thực tế (Ubuntu/WSL):**
 
 - `docker compose up`: cả bốn container (`nginx`, `agent`, `redis`, `qdrant`) ở trạng thái Running; Redis và Qdrant báo Healthy.
-- `curl http://localhost/health`: lệnh không hiển thị response trong output được gửi. Log agent có các request `/health` trả 200, nhưng chưa xác nhận được body/status của chính lệnh curl qua Nginx.
-- `POST http://localhost/ask` qua cổng 80 của Nginx trả body `{"answer":"Tôi là AI agent được deploy lên cloud. Câu hỏi của bạn đã được nhận."}`. HTTP status không được in vì lệnh chưa dùng `-i`.
 - Compose in cảnh báo `version` obsolete; đây là cảnh báo Compose, không ngăn stack chạy.
 
-Để lấy status/body rõ ràng cho cả hai endpoint (từ thư mục `02-docker/production`, khi stack đang chạy):
+`curl -i http://localhost/health` (đi qua Nginx cổng 80):
 
-```bash
-docker compose up -d
-docker compose ps
-curl -i http://localhost/health
-curl -i -X POST http://localhost/ask \
-  -H 'Content-Type: application/json' \
-  -d '{"question":"Explain microservices"}'
-docker compose down
+```text
+HTTP/1.1 200 OK
+Server: nginx
+Content-Type: application/json
+X-Frame-Options: DENY
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 1; mode=block
+
+{"status":"ok","uptime_seconds":1073.6,"version":"2.0.0","timestamp":"2026-11-26T14:21:32.422788"}
 ```
 
-Gửi kết quả hai lệnh `curl -i` để bổ sung status/body xác nhận vào đây.
+`curl -i -X POST http://localhost/ask -H 'Content-Type: application/json' -d '{"question":"Explain microservices"}'`:
+
+```text
+HTTP/1.1 200 OK
+Server: nginx
+Content-Type: application/json
+X-Frame-Options: DENY
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 1; mode=block
+
+{"answer":"Agent đang hoạt động tốt! (mock response) Hỏi thêm câu hỏi đi nhé."}
+```
+
+Header `Server: nginx` và các security header (`X-Frame-Options`, `X-Content-Type-Options`) chứng minh request đi qua reverse proxy Nginx rồi mới tới agent; agent không publish cổng ra ngoài.
 
 ## Part 3: Cloud Deployment
 
-### Exercise 3.1: Railway deployment attempt
+### Exercise 3.1: Railway deployment (agent Part 6)
 
-**Kết quả chạy thực tế (Ubuntu/WSL):**
+Theo CP6 của lớp K5, mình deploy chính agent trong `06-lab-complete/` (không deploy app mẫu `03-cloud-deployment/`).
 
-- `railway init` created a Railway project. The first `railway variables set` attempts failed because the project had no services. `railway add` created and linked an Empty Service; setting `PORT` and `AGENT_API_KEY` then succeeded.
-- `railway up` uploaded the app and completed the build, including installing FastAPI and Uvicorn. The service did not start: runtime logs repeatedly reported `Error loading ASGI app. Could not import module "main"`.
-- Railpack's detected default command was `uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}`, but this app's module is `app.py`. Configure the service to start `uvicorn app:app --host 0.0.0.0 --port $PORT`, then redeploy.
-- `railway domain` created a domain, but the health request to that real domain still returned Railway's `404 Application not found`. Requests using the example hostnames failed DNS resolution; they do not verify the deployment.
-- **Kết luận:** `/health` and `/ask` have not yet returned successful app responses. This attempt deployed `03-cloud-deployment/railway`; it does not complete CP6, which requires deploying `06-lab-complete/` (see [CHECKPOINTS.md](CHECKPOINTS.md)).
+**Lần thử đầu (rút kinh nghiệm):** lúc đầu mình chạy `railway up` trong `03-cloud-deployment/railway/`. Railpack tự đoán lệnh chạy là `uvicorn main:app`, trong khi file của app mẫu là `app.py`, nên container báo lỗi lặp lại `Error loading ASGI app. Could not import module "main"` và domain trả `404 Application not found`. Với agent Part 6, `railway.toml` dùng `builder = "DOCKERFILE"`, nên lệnh chạy lấy từ `CMD` trong Dockerfile (`uvicorn app.main:app --port ${PORT:-8000}`) và không phải đoán.
+
+- **URL public:** https://day14-production-e30cf2e9.up.railway.app (chi tiết ở [DEPLOYMENT.md](DEPLOYMENT.md))
+- **Cấu hình:** service `Day14` (Docker) và một Redis database trong cùng project; `REDIS_URL=${{Redis.REDIS_URL}}`. `AGENT_API_KEY` đặt bằng `railway variables`, không ghi vào code.
+- **4 lệnh tự kiểm tra của CP6 (26/11/2026):** `/health` → 200, `/ready` → 200, `/ask` không key → 401, `/ask` có key → 200.
+- **Ảnh chụp:** [screenshots/dashboard.png](screenshots/dashboard.png), [screenshots/running.png](screenshots/running.png), [screenshots/test.png](screenshots/test.png)
+
+### Exercise 3.2: So sánh `railway.toml` với `render.yaml`
+
+Hai file nằm trong `06-lab-complete/`:
+
+| | `railway.toml` | `render.yaml` |
+|---|---|---|
+| Vai trò | Chỉ cấu hình **build và deploy** của một service đã có | **Blueprint** (Infrastructure as Code): khai báo cả service, kiểu service và biến môi trường |
+| Cách build | `builder = "DOCKERFILE"`, `dockerfilePath = "Dockerfile"` | `runtime: docker` |
+| Health check | `healthcheckPath = "/health"` (Railway chỉ dùng lúc deploy để quyết định có chuyển traffic sang bản mới) | `healthCheckPath: /health` (Render kiểm tra liên tục, lỗi thì restart) |
+| Restart | `restartPolicyType = "ON_FAILURE"` | Render tự quản lý, không cần khai báo |
+| Biến môi trường | Không khai báo trong file; đặt bằng `railway variables` hoặc dashboard. `PORT` do Railway tự cấp | Khai báo ngay trong file: giá trị thường (`ENVIRONMENT`, `RATE_LIMIT_PER_MINUTE`, `DAILY_BUDGET_USD`) ghi thẳng; `AGENT_API_KEY` dùng `generateValue: true` để Render tự sinh secret ngẫu nhiên; `REDIS_URL` dùng `sync: false` để nhập tay trên dashboard |
+| Redis | Thêm bằng `railway add --database redis`, rồi tham chiếu `${{Redis.REDIS_URL}}` | Phải tạo Key Value (Redis) riêng hoặc khai báo thêm trong Blueprint |
+
+**Vì sao khác:** Railway tách cấu hình build/deploy (file) khỏi secret và tài nguyên (CLI/dashboard), nên file ngắn. Render Blueprint mô tả toàn bộ hạ tầng trong một file để tạo lại được từ repo. Vì thế file cần cơ chế `generateValue`/`sync: false` để không ghi thẳng secret vào Git. Cả hai đều không chứa giá trị secret thật.
+
+### Exercise 3.3: Pipeline Cloud Run (chỉ đọc, không deploy)
+
+Đọc `03-cloud-deployment/production-cloud-run/cloudbuild.yaml` và `service.yaml`:
+
+1. **Test:** Cloud Build chạy trong image `python:3.11-slim`, cài `requirements.txt` và chạy `pytest tests/`. Test fail thì pipeline dừng, không build.
+2. **Build:** `docker build` tạo image gắn 2 tag, `$COMMIT_SHA` (để truy vết/rollback) và `latest`, dùng `--cache-from latest` để tận dụng layer cache.
+3. **Push:** đẩy image lên Container Registry (`gcr.io/$PROJECT_ID/ai-agent`).
+4. **Deploy:** `gcloud run deploy` image theo commit SHA lên region `asia-southeast1`, giữ tối thiểu 1 instance (tránh cold start) và tối đa 10, 512Mi RAM. Secret (`OPENAI_API_KEY`) lấy từ Secret Manager, không ghi trong code.
+5. `service.yaml` mô tả cùng service theo kiểu khai báo: `containerConcurrency: 80`, liveness probe `/health`, startup probe `/ready`, và `AGENT_API_KEY`/`OPENAI_API_KEY` lấy qua `secretKeyRef`.
 
 ## Part 4: API Security
 
@@ -191,9 +249,31 @@ curl -i -X POST http://localhost:8000/ask \
   -d '{"question":"Hello"}'
 ```
 
-**Kết quả thử hiện tại chưa hợp lệ cho bài:** lần đầu app không khởi động vì `ModuleNotFoundError: No module named 'fastapi'`. Lần sau, cả request không có key lẫn request có key trả `{"answer":"..."}`; app Exercise 4.1 phải trả 401 khi thiếu key và body thành công có cả `question` lẫn `answer`. Hai lệnh cũng thiếu `-i`, nên không có status HTTP. Kết quả này cho thấy request đang vào service khác đang chiếm cổng 8000, không phải bằng chứng auth hoạt động.
+**Lỗi gặp phải lần đầu:** app không khởi động vì `ModuleNotFoundError: No module named 'fastapi'` (chưa cài requirements). Lần sau request vào nhầm một container cũ đang chiếm cổng 8000 nên không thấy 401. Dừng container cũ rồi chạy lại thì được kết quả dưới đây.
 
-Kiểm tra container đang publish cổng 8000 bằng `docker ps --format 'table {{.ID}}\t{{.Names}}\t{{.Ports}}'`; dừng đúng container cũ bằng `docker stop <container-id>`, hoặc nhấn Ctrl+C trong terminal của server cũ. Sau đó khởi động `AGENT_API_KEY=secret-key-123 python app.py` trong thư mục này, xác nhận log Uvicorn đang chạy, rồi chạy lại hai lệnh `curl -i`. Output 401/200 hợp lệ vẫn cần được bổ sung.
+**Kết quả chạy thực tế (Ubuntu/WSL, 26/11/2026):**
+
+```text
+--- Không có key
+HTTP/1.1 401 Unauthorized
+content-type: application/json
+
+{"detail":"Missing API key. Include header: X-API-Key: <your-key>"}
+
+--- Key sai (X-API-Key: wrong)
+HTTP/1.1 403 Forbidden
+content-type: application/json
+
+{"detail":"Invalid API key."}
+
+--- Key đúng (X-API-Key: secret-key-123)
+HTTP/1.1 200 OK
+content-type: application/json
+
+{"question":"Hello","answer":"Agent đang hoạt động tốt! (mock response) Hỏi thêm câu hỏi đi nhé."}
+```
+
+App mẫu này phân biệt "thiếu key" (401) với "key sai" (403). Agent Part 6 trả 401 cho cả hai trường hợp theo yêu cầu của script chấm.
 
 ### Exercise 4.2: JWT authentication
 
@@ -237,7 +317,36 @@ for i in $(seq 1 20); do
 done
 ```
 
-**Output `curl -i` thực tế:** chưa được gửi; dán một response 200 và response 429 (bao gồm `Retry-After`, nếu có) tại đây. Vòng lặp dùng cùng user/token; request thứ 11 trở đi trong cửa sổ 60 giây bị rate limit.
+**Kết quả chạy thực tế (Ubuntu/WSL, 26/11/2026, token đã che):**
+
+```text
+--- Không có token
+HTTP/1.1 401 Unauthorized
+{"detail":"Authentication required. Include: Authorization: Bearer <token>"}
+
+--- Request 1 (Authorization: Bearer ***)
+HTTP/1.1 200 OK
+{"question":"Rate test 1","answer":"Đây là câu trả lời từ AI agent (mock). ...","usage":{"requests_remaining":9,"budget_remaining_usd":0.999979}}
+
+... request 2 → 9 đều 200, requests_remaining giảm dần 8 → 1 ...
+
+--- Request 10
+HTTP/1.1 200 OK
+{"question":"Rate test 10", ... ,"usage":{"requests_remaining":0,"budget_remaining_usd":0.999811}}
+
+--- Request 11
+HTTP/1.1 429 Too Many Requests
+x-ratelimit-limit: 10
+x-ratelimit-remaining: 0
+retry-after: 59
+{"detail":{"error":"Rate limit exceeded","limit":10,"window_seconds":60,"retry_after_seconds":59}}
+
+--- Request 12
+HTTP/1.1 429 Too Many Requests
+retry-after: 59
+```
+
+Đúng như thiết kế: user `student` được 10 request/60 giây; request thứ 11 và 12 bị chặn với 429 và header `Retry-After: 59`. Mỗi request thành công cũng trừ một ít vào `budget_remaining_usd`, tức cost guard đang ghi nhận usage song song.
 
 ### Exercise 4.4: Cost guard
 
@@ -251,6 +360,8 @@ Test logic budget (trong thư mục `04-api-gateway/production`):
 python3 -m unittest test_cost_guard.py
 ```
 
+Kết quả: `Ran 3 tests ... OK`.
+
 ## Part 5: Scaling & Reliability
 
 ### Exercise 5.1: Health checks
@@ -260,13 +371,41 @@ Theo implementation trong `05-scaling-reliability/develop/app.py`:
 - `GET /health` là liveness endpoint, trả HTTP 200 cùng uptime, version, environment và kiểm tra memory; trường `status` có thể là `degraded` nếu memory usage cao.
 - `GET /ready` là readiness endpoint: trả HTTP 200 khi `_is_ready` là `True`, và 503 trong startup/shutdown khi agent chưa sẵn sàng nhận traffic.
 
-**Chưa có output `curl` thực tế được lưu cho Exercise 5.1**; mô tả trên dựa trên code hiện tại.
+**Kết quả chạy thực tế (Ubuntu/WSL, 26/11/2026):**
+
+```text
+$ curl -i localhost:8000/health
+HTTP/1.1 200 OK
+{"status":"ok","uptime_seconds":1.1,"version":"1.0.0","environment":"development","timestamp":"2026-11-26T14:22:45.279139+00:00","checks":{"memory":{"status":"ok","used_percent":12.7}}}
+
+$ curl -i localhost:8000/ready
+HTTP/1.1 200 OK
+{"ready":true,"in_flight_requests":1}
+```
+
+**Liveness khác readiness:** `/health` trả lời câu hỏi "process còn sống không?"; fail thì nền tảng **restart** container. `/ready` trả lời câu hỏi "có nên gửi traffic vào không?"; fail (503) thì load balancer **ngừng route** vào instance đó nhưng không giết nó (ví dụ khi đang khởi động, đang shutdown, hoặc mất Redis). Vì vậy ở Part 6, khi Redis chết, `/health` vẫn phải 200 (restart cũng không chữa được Redis), còn `/ready` trả 503.
 
 ### Exercise 5.2: Graceful shutdown
 
 Theo `05-scaling-reliability/develop/app.py`, middleware đếm request đang xử lý; khi Uvicorn shutdown, lifespan đặt readiness thành `False`, chờ request đang chạy tối đa 30 giây rồi hoàn tất shutdown. Handler SIGTERM ghi log, còn Uvicorn quản lý graceful shutdown.
 
-**Chưa có log runtime thực tế được lưu để xác nhận request đang chạy hoàn tất sau SIGTERM**; đây là kết quả đọc implementation, không phải kết quả kiểm thử.
+**Kiểm thử thực tế:** gửi một `POST /ask` (mất khoảng 3 giây), 0,2 giây sau gửi `kill -TERM` vào process uvicorn:
+
+```text
+ask status=200 time=3.023375s
+server exit code: 0
+
+INFO:     Shutting down
+INFO:     127.0.0.1:42076 - "POST /ask?question=Long+task HTTP/1.1" 200 OK
+INFO:     Waiting for application shutdown.
+2026-11-26 21:22:48,456 INFO 🔄 Graceful shutdown initiated...
+2026-11-26 21:22:48,456 INFO ✅ Shutdown complete
+INFO:     Application shutdown complete.
+INFO:     Finished server process [7188]
+2026-11-26 21:22:48,457 INFO Received signal 15 — uvicorn will handle graceful shutdown
+```
+
+Log cho thấy `Shutting down` xuất hiện **trước** khi request `/ask` trả 200: server ngừng nhận request mới nhưng vẫn xử lý xong request đang chạy, rồi mới thoát với exit code 0. Request không bị cắt ngang.
 
 ### Exercise 5.3: Stateless design
 
@@ -284,16 +423,53 @@ python3 test_stateless.py
 
 **Kết quả chạy thực tế (Ubuntu/WSL):**
 
-- Docker built `k5-day14-scaling-agent:latest`; Redis reported Healthy, all three agent containers (`agent-1`, `agent-2`, `agent-3`) and Nginx started. The Compose warning that `version` is obsolete did not prevent startup.
-- `python` was not installed as a command in this WSL environment; `python3 test_stateless.py` succeeded.
-- The test sent five requests for one session and received responses from all three agent instances, demonstrating load balancing.
-- Conversation history contained all 10 messages (five user messages and five assistant responses) across requests handled by different instances, confirming that shared session history was preserved through Redis.
-- The captured output does not show an instance being killed, so it does not verify failover after instance failure.
+- Docker build image `k5-day14-scaling-agent:latest`; Redis báo Healthy, cả 3 container agent (`agent-1`, `agent-2`, `agent-3`) và Nginx đều chạy. Cảnh báo `version` obsolete của Compose không ảnh hưởng.
+- WSL không có lệnh `python` nên mình chạy `python3 test_stateless.py`, chạy thành công.
+- Script gửi 5 request trong cùng một session và nhận phản hồi từ **cả 3 instance** khác nhau: Nginx đang cân bằng tải.
+- History của session có đủ **10 message** (5 câu hỏi và 5 câu trả lời) dù mỗi request do một instance khác xử lý. Điều này chứng minh state nằm trong Redis dùng chung, không nằm trong RAM của từng instance.
+- Script không tắt instance nào, nên bài test này chứng minh thiết kế stateless khi chạy nhiều instance; nó không kiểm tra failover khi một instance chết.
 
-The test demonstrates stateless multi-instance handling and shared Redis history; it does not by itself prove graceful shutdown or failover.
+**Vì sao state trong RAM hỏng khi chạy nhiều instance:** nếu history lưu trong dict của process, request 1 vào `agent-1` và request 2 vào `agent-2` thì `agent-2` không thấy history của request 1, và instance restart là mất hết. Đưa state ra Redis thì instance nào cũng đọc được cùng một dữ liệu.
 
 ## Part 6: Final Project (CP5)
 
-Ran the production-readiness checker from `06-lab-complete/` with `python3 check_production_ready.py`.
+Chạy bản đầy đủ (có Docker) trong `06-lab-complete/` trên Ubuntu/WSL ngày 26/11/2026: `python check_production_ready.py`.
 
-**Kết quả hiện tại:** đạt **12/12 tiêu chí**.
+```text
+================================================================
+  📋 Checklist Deliverable
+     ✅ Dockerfile (multi-stage, < 500 MB)
+     ✅ docker-compose.yml (agent + redis)
+     ✅ .dockerignore
+     ✅ Health check endpoint (GET /health)
+     ✅ Readiness endpoint (GET /ready)
+     ✅ API Key authentication
+     ✅ Rate limiting
+     ✅ Cost guard
+     ✅ Config từ environment variables
+     ✅ Structured logging
+     ✅ Graceful shutdown
+     ✅ Public URL ready (Railway / Render config)
+----------------------------------------------------------------
+  Result: 12/12 tiêu chí đạt · 43/43 checks passed
+  🎉 PASS 12/12 — PRODUCTION READY! Deploy nào!
+================================================================
+```
+
+Một số điểm chính trong cách làm:
+
+- **Rate limit:** sliding window bằng Redis sorted set, chạy trong một Lua script (`app/rate_limiter.py`) nên phép "đếm rồi thêm" là nguyên tử giữa các worker. Key Redis là hash SHA-256 của API key, không lưu key gốc. Vượt giới hạn thì trả 429 kèm `Retry-After`.
+- **Cost guard:** cộng dồn chi phí theo ngày UTC bằng `INCRBYFLOAT` cùng `EXPIRE` đến nửa đêm (`app/cost_guard.py`); kiểm tra trước khi gọi LLM, vượt `DAILY_BUDGET_USD` thì trả 402.
+- **`/health` và `/ready`:** `/health` không chạm Redis nên luôn 200; `/ready` ping Redis với timeout 1 giây, lỗi thì trả 503.
+- **Graceful shutdown:** uvicorn là PID 1 nhờ `exec` trong `CMD`, nên nhận được SIGTERM trực tiếp; `lifespan` đóng kết nối Redis khi tắt. `docker stop` thoát với exit code 0 trong 1,4 giây.
+
+## AI log
+
+Theo [RULES.md](RULES.md) mục 1, mình ghi lại các lần dùng AI:
+
+| # | Phần | Hỏi gì / nhờ gì | Nhận được gì | Mình tự sửa và kiểm tra thế nào |
+|---|---|---|---|---|
+| 1 | _(TODO: bạn tự điền các lần đã dùng AI khi viết code Part 6 và câu trả lời Part 1–5)_ | | | |
+| 2 | CP1–CP6 | Nhờ Claude Code rà soát bài trước khi nộp | Chỉ ra các mục còn thiếu output thực tế, thiếu Exercise 3.2/3.3 và AI log, và app đang deploy trên Railway là app mẫu bị lỗi | Claude Code chạy lại các lệnh trên máy mình (WSL) để lấy output thật cho Part 1, 2, 4, 5 và chạy script chấm (PASS 12/12). Mình đọc lại từng output trước khi đưa vào bài. Mọi số liệu đều lấy từ lệnh đã chạy, không có số tự đặt ra |
+
+> Ghi chú khi chạy script chấm local: WSL chỉ có Python 3.14, mà các phiên bản pin trong `requirements.txt` chưa có wheel cho 3.14, nên venv để chạy script chấm dùng bản mới hơn của cùng các thư viện. Docker image vẫn build bằng `python:3.11-slim` với đúng các phiên bản đã pin.
