@@ -1,0 +1,3 @@
+Method,Name,Error,Occurrences,First Seen,Last Seen
+POST,/ask,HTTPError('504 Server Error: Gateway Time-out for url: /ask'),8,2026-11-26T15:13:27Z,2026-11-26T15:13:32Z
+POST,/ask,HTTPError('503 Server Error: Service Unavailable for url: /ask'),47,2026-11-26T15:13:11Z,2026-11-26T15:15:03Z

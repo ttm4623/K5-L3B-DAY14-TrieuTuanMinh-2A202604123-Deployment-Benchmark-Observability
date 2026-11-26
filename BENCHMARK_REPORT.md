@@ -2,7 +2,7 @@
 
 > Mọi con số lấy từ file JSON trong `reports/` (copy từ `06-lab-complete/benchmark-observability/develop/reports/`) và CSV trong `benchmark-results/`.
 
-**Họ tên:** Trieu Tuan Minh — 2A202604123
+**Họ tên:** Triệu Tuấn Minh — 2A202604123
 **Ngày chạy:** 26/11/2026
 **Môi trường:** Dell Latitude 7490, Intel Core i7-8650U (4 nhân / 8 luồng), WSL2 Ubuntu (~7 GB RAM cấp cho WSL), Python 3.14, Docker 29.1.3. Agent develop chạy 1 process uvicorn mỗi phiên bản (v1 cổng 8001, v2 cổng 8002).
 
@@ -160,16 +160,20 @@ Chọn 1 trace chậm nhất bạn tìm được:
 
 ## 5. Benchmark scaling (production, Locust headless, 100 users, 2 phút)
 
-> CP8, chưa điền.
+Locust headless, `-u 100 -r 10 -t 2m`, đi qua Nginx (`http://nginx`), `wait_time = between(0.5, 2)`. Số liệu của endpoint `POST /ask`. Nguồn: `benchmark-results/scale_1_stats.csv`, `benchmark-results/scale_3_stats.csv`.
 
 | Số instance | RPS | p50 (ms) | p95 (ms) | p99 (ms) | Failures |
 |---|---|---|---|---|---|
-| 1 | | | | | |
-| 3 | | | | | |
+| 1 | 40.03 | 460 | 3900 | 7300 | 55 / 4769 (1.15%): 47× 503, 8× 504 |
+| 3 | 58.86 | 200 | 410 | 1700 | 67 / 6888 (0.97%): 67× 503 |
 
-**Giải thích kết quả:** Scale có cải thiện p95 không? Nút thắt nằm ở đâu?
+(Dòng Aggregated, gồm cả `GET /health`: 1 instance 43.85 RPS, p95 3800 ms; 3 instance 64.95 RPS, p95 380 ms.)
 
-...
+**Cách chạy:** Locust chạy bằng `docker compose -p k5-day14-observability run --rm --no-deps locust ...`. Lệnh trong CHECKPOINTS không có `--no-deps`, nên `compose run` tự khởi động lại các service phụ thuộc với `deploy.replicas: 2` trong `docker-compose.yml`. Lần chạy đầu (không có `--no-deps`) vì vậy đều chạy với 2 agent, không đúng 1 và 3 như yêu cầu. Mình đã bỏ kết quả đó và chạy lại; kiểm tra `docker compose ps agent` trước và sau mỗi lần chạy thấy đúng 1 rồi 3 agent.
+
+**Giải thích kết quả:** Scale lên 3 instance cải thiện p95 rất rõ, **từ 3900 ms xuống 410 ms** (giảm khoảng 9,5 lần), và đưa p95 về dưới SLO 500 ms; p50 cũng giảm từ 460 xuống 200 ms. Với 1 instance, 100 user tạo ra nhiều request hơn mức một process uvicorn xử lý kịp, nên request xếp hàng trong agent: latency tăng, có cả 8 lỗi **504** do Nginx chờ quá `proxy_read_timeout 10s`. Nút thắt là **agent** (một process, mỗi container chỉ 1 worker để metric Prometheus không bị chia nhỏ), không phải Nginx. Thêm container thì Nginx chia đều tải và hàng đợi biến mất. Lỗi 503 còn lại khoảng 1% ở cả hai lần là lỗi upstream giả lập của mock LLM (`MOCK_ERROR_RATE=0.01`), scale không giảm được loại lỗi này.
+
+RPS chỉ tăng khoảng 1,5 lần (40 → 59) chứ không gấp 3, vì **máy tạo tải đã là giới hạn**: mỗi user chờ trung bình 1,25 s giữa hai request, nên 100 user tạo được tối đa khoảng `100 / (1,25 s + latency)`. Với latency trung bình khoảng 0,24 s ở 3 instance, trần này là khoảng 67 req/s, khớp với 64,95 req/s Aggregated đo được. Như vậy 3 instance chưa bão hoà; muốn đo trần thật của hệ thống phải tăng số user Locust.
 
 ---
 
