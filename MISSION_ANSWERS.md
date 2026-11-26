@@ -471,5 +471,6 @@ Theo [RULES.md](RULES.md) mục 1, mình ghi lại các lần dùng AI:
 |---|---|---|---|---|
 | 1 | _(TODO: bạn tự điền các lần đã dùng AI khi viết code Part 6 và câu trả lời Part 1–5)_ | | | |
 | 2 | CP1–CP6 | Nhờ Claude Code rà soát bài trước khi nộp | Chỉ ra các mục còn thiếu output thực tế, thiếu Exercise 3.2/3.3 và AI log, và app đang deploy trên Railway là app mẫu bị lỗi | Claude Code chạy lại các lệnh trên máy mình (WSL) để lấy output thật cho Part 1, 2, 4, 5 và chạy script chấm (PASS 12/12). Mình đọc lại từng output trước khi đưa vào bài. Mọi số liệu đều lấy từ lệnh đã chạy, không có số tự đặt ra |
+| 3 | CP7 (Part 7 Bước 1) | Nhờ Claude Code chạy load test, eval và tìm cách sửa 2 câu v2 sai | Claude Code chạy `load_test.py` và `run_eval.py` trên máy mình (WSL), đề xuất 2 entry mới cho `KNOWLEDGE_BASE`, rồi điền phần 1–3 của `BENCHMARK_REPORT.md` bằng số đọc từ file JSON | Kiểm tra trigger mới chỉ khớp đúng 2 câu cần sửa; eval cuối 23/23, 0 regression, `exit=0`. Đối chiếu từng số trong báo cáo với `reports/*.json` |
 
 > Ghi chú khi chạy script chấm local: WSL chỉ có Python 3.14, mà các phiên bản pin trong `requirements.txt` chưa có wheel cho 3.14, nên venv để chạy script chấm dùng bản mới hơn của cùng các thư viện. Docker image vẫn build bằng `python:3.11-slim` với đúng các phiên bản đã pin.

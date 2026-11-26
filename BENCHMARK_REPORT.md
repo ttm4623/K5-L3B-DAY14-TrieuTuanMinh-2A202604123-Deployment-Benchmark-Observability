@@ -1,0 +1,184 @@
+# Benchmark & Observability Report — Day 14
+
+> Mọi con số lấy từ file JSON trong `reports/` (copy từ `06-lab-complete/benchmark-observability/develop/reports/`) và CSV trong `benchmark-results/`.
+
+**Họ tên:** Trieu Tuan Minh — 2A202604123
+**Ngày chạy:** 26/11/2026
+**Môi trường:** Dell Latitude 7490, Intel Core i7-8650U (4 nhân / 8 luồng), WSL2 Ubuntu (~7 GB RAM cấp cho WSL), Python 3.14, Docker 29.1.3. Agent develop chạy 1 process uvicorn mỗi phiên bản (v1 cổng 8001, v2 cổng 8002).
+
+---
+
+## 1. SLO của agent
+
+| SLI | SLO | Lý do chọn ngưỡng này |
+|---|---|---|
+| p95 latency `/ask` | < 500 ms | Một lần gọi mock LLM mất khoảng 120–180 ms (p50 ≈ 194 ms khi không có tải). 500 ms cho phép xếp hàng và retrieval mà người dùng chat vẫn thấy nhanh. Đặt theo p95 để bắt được tail latency mà average che mất (xem 2.2) |
+| Error rate `/ask` | < 2 % | Mock LLM cố ý lỗi khoảng 1% request (`MOCK_ERROR_RATE=0.01`). Ngưỡng 2% chừa gấp đôi mức nền, vượt mức này nghĩa là có sự cố thật chứ không phải nhiễu |
+| Accuracy trên golden dataset | ≥ 80 % | Trùng với quality gate mặc định của `run_eval.py`. Ngoài ra không được có regression so với bản trước (một câu đang đúng mà thành sai thì chặn release, dù accuracy vẫn ≥ 80%) |
+
+---
+
+## 2. Benchmark hiệu năng (develop, `load_test.py`)
+
+### 2.1 Concurrency vs latency (agent v2)
+
+300 request mỗi mức, `MOCK_SLOW_RATE` mặc định (0.03). Nguồn: `reports/load_v2_c{1,10,50,100}.json`.
+
+| Concurrency | RPS | p50 (ms) | p95 (ms) | p99 (ms) | Error rate | SLO |
+|---|---|---|---|---|---|---|
+| 1 | 4.19 | 194.1 | 230.4 | 1708.0 | 0.67% (2× 503) | ✅ PASS |
+| 10 | 35.87 | 200.1 | 320.6 | 1702.7 | 1.00% (3× 503) | ✅ PASS |
+| 50 | 36.65 | 704.0 | 4802.8 | 5796.9 | 1.33% (4× 503) | ❌ FAIL (p95) |
+| 100 | 38.34 | 1437.9 | 5981.2 | 6764.9 | 1.00% (3× 503) | ❌ FAIL (p95) |
+
+**Nhận xét:** RPS chỉ tăng gần tuyến tính từ concurrency 1 lên 10 (4.19 → 35.87, gấp khoảng 8,6 lần), vì lúc đó agent còn rảnh và các request chờ LLM được xử lý song song nhờ async. Từ 10 trở lên RPS **đứng yên quanh 36–38 req/s**: agent (1 process) đã bão hoà, nên thêm client chỉ làm hàng đợi dài ra. Theo Little's law (số request đang xử lý = RPS × latency), khi RPS không tăng thì latency phải tăng theo concurrency: p50 tăng từ 200 ms lên 1438 ms, p95 từ 321 ms lên 5981 ms. Error rate giữ quanh 1% ở mọi mức vì lỗi đến từ mock LLM (503), không phải do quá tải. Kết luận: một instance giữ được SLO đến khoảng 10 user đồng thời; muốn phục vụ nhiều hơn phải scale ngang (phần 5) chứ không thể chỉ chờ lâu hơn.
+
+### 2.2 Tail latency
+
+`--requests 300 --concurrency 20`, khởi động lại v2 với từng giá trị `MOCK_SLOW_RATE`. Nguồn: `reports/load_v2_slow_{0,0.03,0.1}.json`.
+
+| `MOCK_SLOW_RATE` | avg (ms) | p95 (ms) | p99 (ms) |
+|---|---|---|---|
+| 0 | 352.0 | 743.4 | 937.7 |
+| 0.03 (mặc định) | 309.8 | 644.8 | 1724.1 |
+| 0.1 | 382.7 | 1702.8 | 1739.3 |
+
+(p90 tương ứng: 633.4 / 520.5 / 1684.1 ms.)
+
+**Nhận xét:** Average gần như không đổi (310–383 ms) dù tỉ lệ request chậm tăng từ 0 lên 10%, nên nhìn average sẽ tưởng hệ thống vẫn ổn. Chỉ số nhạy nhất là **tail percentile**:
+- Với 3% request chậm (thêm khoảng 1500 ms), p99 nhảy từ 938 ms lên 1724 ms, vì hơn 1% request rơi vào nhóm chậm.
+- Với 10%, cả p95 lẫn p90 cũng vọt lên khoảng 1700 ms, vì hơn 5% (rồi hơn 10%) request là request chậm.
+
+Ở concurrency 20, p95 của lần chạy `MOCK_SLOW_RATE=0` cao hơn lần 0.03 do thời gian xếp hàng khác nhau giữa các lần chạy (agent đã gần bão hoà như mục 2.1). Đây là nhiễu, và chính vì vậy phải so nhiều percentile chứ không nhìn một con số.
+
+SLO không nên đặt theo average vì average bị các request nhanh "pha loãng": 3–10% người dùng phải chờ gần 2 giây mà average chỉ tăng vài chục ms. SLO theo p95/p99 cam kết trải nghiệm cho gần như mọi người dùng và lộ ngay khi tail xấu đi.
+
+---
+
+## 3. Benchmark chất lượng (develop, `eval/run_eval.py`)
+
+Golden dataset 23 câu, pass khi ≥ 60% keyword mong đợi có trong câu trả lời. Nguồn: `reports/eval_v1.json`, `reports/eval_v2.json`, `reports/eval_v2_fixed.json`.
+
+| Chỉ số | Agent v1 | Agent v2 | Agent v2 (sau khi sửa KB) |
+|---|---|---|---|
+| Accuracy | 4.3% (1/23) | 91.3% (21/23) | 100.0% (23/23) |
+| Avg tokens / câu | 57.7 | 108.8 | 121.2 |
+| Tổng cost (USD) | 0.000412 | 0.000758 | 0.000855 |
+| Cost / câu đúng (USD) | 0.00041175 | 0.00003607 | 0.00003719 |
+| Quality gate | FAIL (accuracy < 80%) | PASS (≥ 80%, 0 regression so với v1) | PASS (`--min-accuracy 1.0`, 0 regression so với v2) |
+
+**Những câu v2 trả lời sai ban đầu và cách sửa:**
+
+| ID | Keyword bị thiếu | Đã sửa gì |
+|---|---|---|
+| `security-02` ("JWT khác gì API key trong xác thực?") | `token`, `hết hạn`, `chữ ký` | KB không có tài liệu nào về JWT nên retrieval trả rỗng và v2 trả câu chung chung. Mình thêm entry vào `KNOWLEDGE_BASE` (`develop/utils/mock_llm.py`) với trigger `jwt`, `json web token`, `api key`, `xác thực`, nội dung so sánh API key (chuỗi cố định, không hết hạn) với JWT (token tự chứa thông tin, có chữ ký số, có thời điểm hết hạn `exp`) |
+| `scaling-03` ("Kubernetes HPA scale dựa trên những chỉ số nào?") | `cpu`, `memory`, `custom metrics` | Thêm entry với trigger `hpa`, `kubernetes`, `autoscal`, `horizontal pod`, nội dung: HPA scale số pod theo CPU, memory hoặc custom metrics qua metrics adapter |
+
+Trước khi thêm, mình kiểm tra các trigger mới chỉ xuất hiện trong đúng 2 câu hỏi này (`grep` trên golden dataset), để retrieval không lấy nhầm tài liệu mới cho câu khác và gây regression. Kết quả eval cuối: "Câu được cải thiện: 2, Câu bị regression: 0". Golden dataset giữ nguyên, không sửa.
+
+**Nhận xét về trade-off chất lượng / chi phí / latency giữa v1 và v2:**
+- **Chất lượng:** v2 có retrieval nên accuracy tăng từ 4.3% lên 91.3%.
+- **Chi phí:** prompt của v2 dài hơn vì nhét thêm context (avg tokens từ 57.7 lên 108.8), nên tổng cost tăng khoảng 84% (0.000412 → 0.000758 USD).
+- **Latency:** p95 của eval tăng 36.6 ms (185.5 → 222.1 ms) do thêm bước retrieval và nhiều token hơn.
+
+Tính theo **cost / câu đúng** thì v2 rẻ hơn v1 khoảng 11 lần (0.0000361 so với 0.000412 USD), vì v1 tốn tiền mà gần như không trả lời đúng câu nào. Vì thế "cost / câu đúng" là thước đo đúng khi so hai phiên bản: rẻ trên mỗi câu mà sai thì vẫn là lãng phí. Bản sửa KB tăng cost thêm khoảng 13% (thêm 12.4 token/câu) để đạt 100%, cost / câu đúng gần như không đổi.
+
+### 3.1 Quality gate trong CI (chặn merge bằng exit code)
+
+`run_eval.py` trả **exit code 0** khi quality gate PASS và **exit code 1** khi FAIL (accuracy dưới `--min-accuracy` hoặc có regression so với `--baseline`). Đã kiểm chứng: eval v1 trả `exit=1`, eval v2 và v2 sau khi sửa trả `exit=0`. CI coi exit code khác 0 là step thất bại, nên chỉ cần chạy eval như một step bắt buộc và bật **branch protection** "Require status checks to pass" cho nhánh `main`: PR làm giảm chất lượng sẽ có check đỏ và không merge được.
+
+Ví dụ job GitHub Actions (`.github/workflows/eval.yml`):
+
+```yaml
+name: eval-quality-gate
+on: [pull_request]
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: 06-lab-complete/benchmark-observability/develop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install -r requirements.txt
+      - name: Start agent v2
+        run: |
+          AGENT_VERSION=v2 PORT=8002 python app.py &
+          for i in $(seq 1 30); do curl -sf localhost:8002/health && break; sleep 1; done
+      - name: Quality gate (exit 1 → job fail → chặn merge)
+        run: |
+          python eval/run_eval.py --url http://localhost:8002 \
+            --min-accuracy 0.8 --baseline reports/eval_v2_fixed.json \
+            --out reports/eval_ci.json
+```
+
+`load_test.py` dùng được theo cùng cách để chặn khi vi phạm SLO latency (exit 1 khi p95 > `--slo-p95-ms` hoặc error rate > `--slo-error-rate`).
+
+---
+
+## 4. Observability stack (production)
+
+> Phần này làm ở CP8 (Part 7 Bước 2), chưa điền.
+
+### 4.1 Screenshot
+
+- [ ] Dashboard Grafana khi đang có tải (thấy rõ Golden Signals)
+- [ ] Một trace chậm trong Jaeger (thấy span nào chiếm thời gian)
+- [ ] Một trace lỗi trong Jaeger (có event `exception`)
+- [ ] Trang Alerts của Prometheus với ít nhất 1 alert đang **firing**
+
+### 4.2 Thí nghiệm "phá hệ thống"
+
+| # | Thay đổi | Alert nào firing | Thời gian từ lúc đổi → firing | Panel nào phản ánh rõ nhất |
+|---|---|---|---|---|
+| A | `MOCK_ERROR_RATE=0.2` | | | |
+| B | `MOCK_SLOW_RATE=0.3` | | | |
+| C | `LLM_MODEL=mock-llm-large` | | | |
+| D | `docker pause` 1 instance | | | |
+| E | `AGENT_VERSION=v1` | | | |
+
+**Thí nghiệm E không làm alert nào firing. Bạn sẽ phát hiện loại sự cố này trong production bằng cách nào?**
+
+...
+
+### 4.3 Debug bằng trace
+
+Chọn 1 trace chậm nhất bạn tìm được:
+
+- `trace_id`: ...
+- Tổng thời gian: ... ms
+- Span chiếm nhiều thời gian nhất: ... (... ms, ...%)
+- Dòng log tương ứng (grep theo `trace_id`):
+
+```json
+
+```
+
+---
+
+## 5. Benchmark scaling (production, Locust headless, 100 users, 2 phút)
+
+> CP8, chưa điền.
+
+| Số instance | RPS | p50 (ms) | p95 (ms) | p99 (ms) | Failures |
+|---|---|---|---|---|---|
+| 1 | | | | | |
+| 3 | | | | | |
+
+**Giải thích kết quả:** Scale có cải thiện p95 không? Nút thắt nằm ở đâu?
+
+...
+
+---
+
+## 6. Kết luận
+
+- 3 điều bạn học được về benchmark & observability:
+  1. ...
+  2. ...
+  3. ...
+- Nếu đưa agent này lên production thật, bạn sẽ thêm metric / alert nào nữa?
+
+...
